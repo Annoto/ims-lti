@@ -1,7 +1,11 @@
+const http = require('http');
 const should = require('should');
 
 const shared = require('./shared');
 const lti = require('../');
+const pkg = require('../package.json');
+const HMAC_SHA1 = require('../src/hmac-sha1');
+const utils = require('../src/utils');
 
 describe('LTI.Extensions.Outcomes', () => {
   before(() => {
@@ -130,6 +134,137 @@ describe('LTI.Extensions.Outcomes', () => {
         result.should.equal(0.5);
         next();
       });
+    });
+  });
+
+  describe('request headers', () => {
+    const OAUTH_PARAM_KEYS = [
+      'oauth_version',
+      'oauth_nonce',
+      'oauth_timestamp',
+      'oauth_consumer_key',
+      'oauth_body_hash',
+      'oauth_signature_method',
+    ];
+    const service_url = 'http://127.0.0.1:1339/service/url';
+
+    const successXml =
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<imsx_POXEnvelopeResponse xmlns="http://www.imsglobal.org/services/ltiv1p1/xsd/imsoms_v1p0">' +
+      '<imsx_POXHeader><imsx_POXResponseHeaderInfo><imsx_statusInfo>' +
+      '<imsx_codeMajor>success</imsx_codeMajor>' +
+      '</imsx_statusInfo></imsx_POXResponseHeaderInfo></imsx_POXHeader>' +
+      '<imsx_POXBody/></imsx_POXEnvelopeResponse>';
+
+    const parseAuthorization = header => {
+      const params = {};
+      for (let param of header.replace(/^OAuth /, '').split(',')) {
+        const idx = param.indexOf('=');
+        params[param.slice(0, idx)] = decodeURIComponent(
+          param.slice(idx + 2, param.length - 1)
+        );
+      }
+      delete params.realm;
+      return params;
+    };
+
+    let captured;
+    let signedParamKeys;
+    let captureServer;
+
+    before(next => {
+      captureServer = http.createServer((req, res) => {
+        let body = '';
+        req.setEncoding('utf8');
+        req.on('data', chunk => (body += chunk));
+        req.on('end', () => {
+          captured = { headers: req.headers, body };
+          res.writeHead(200, { 'Content-Type': 'application/xml' });
+          res.end(successXml);
+        });
+      });
+      captureServer.listen(1339, '127.0.0.1', next);
+    });
+
+    after(() => captureServer.close());
+
+    beforeEach(next => {
+      captured = null;
+      signedParamKeys = null;
+
+      class RecordingSigner extends HMAC_SHA1 {
+        build_signature_raw(req_url, parsed_url, method, params, secret) {
+          signedParamKeys = Object.keys(params);
+          return super.build_signature_raw(
+            req_url,
+            parsed_url,
+            method,
+            params,
+            secret
+          );
+        }
+      }
+
+      const service = new lti.Extensions.Outcomes.OutcomeService({
+        consumer_key: 'key',
+        consumer_secret: 'secret',
+        service_url,
+        source_did: '12',
+        signer: new RecordingSigner(),
+      });
+
+      service.send_replace_result(0.5, (err, result) => {
+        should.not.exist(err);
+        result.should.equal(true);
+        next();
+      });
+    });
+
+    it('should send a User-Agent naming the package version', () => {
+      should(captured.headers['user-agent']).equal(
+        `Annoto-LTI/${pkg.version}`
+      );
+    });
+
+    it('should keep Content-Type and Content-Length unchanged', () => {
+      captured.headers['content-type'].should.equal('application/xml');
+      captured.headers['content-length'].should.equal(
+        String(Buffer.byteLength(captured.body))
+      );
+    });
+
+    it('should sign only the OAuth parameters', () => {
+      signedParamKeys.should.eql(OAUTH_PARAM_KEYS);
+    });
+
+    it('should put only OAuth parameters in the Authorization header', () => {
+      const params = parseAuthorization(captured.headers.authorization);
+      Object.keys(params).should.eql(
+        OAUTH_PARAM_KEYS.concat('oauth_signature')
+      );
+    });
+
+    it('should sign a base string built from the OAuth parameters alone', () => {
+      const params = parseAuthorization(captured.headers.authorization);
+      const signature = params.oauth_signature;
+      delete params.oauth_signature;
+
+      const expected = new HMAC_SHA1().sign_string(
+        [
+          'POST',
+          utils.special_encode(service_url),
+          utils.special_encode(
+            OAUTH_PARAM_KEYS.map(
+              key => `${key}=${utils.special_encode(params[key])}`
+            )
+              .sort()
+              .join('&')
+          ),
+        ].join('&'),
+        'secret'
+      );
+
+      signature.should.equal(expected);
     });
   });
 
