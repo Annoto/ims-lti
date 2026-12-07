@@ -41,6 +41,7 @@
     "coverage": "nyc report --reporter=text-lcov | coveralls",
     "lint": "eslint .",
     "test": "nyc mocha --exit",
+    "verify": "npm run lint && npm test",
     "prettier": "prettier --write --trailing-comma es5 --single-quote ./src",
     "postinstall": "npx rimraf node_modules/xml2js/lib/xml2js.bc.js"
   },
