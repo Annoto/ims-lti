@@ -123,23 +123,27 @@ describe('LTI.Extensions.Outcomes', () => {
     });
   });
 
-  describe('request headers', () => {
-    const sendAndCaptureHeaders = callback => {
-      let headers;
-      let body_length = 0;
-      this.server.once('request', req => {
-        headers = req.headers;
-        req.on('data', chunk => (body_length += chunk.length));
+  const sendAndCaptureRequest = callback => {
+    let headers;
+    let body = '';
+    let body_length = 0;
+    this.server.once('request', req => {
+      headers = req.headers;
+      req.on('data', chunk => {
+        body += chunk;
+        body_length += chunk.length;
       });
-      this.provider.outcome_service.send_replace_result(0.5, (err, result) => {
-        should.not.exist(err);
-        result.should.equal(true);
-        callback(headers, body_length);
-      });
-    };
+    });
+    this.provider.outcome_service.send_replace_result(0.5, (err, result) => {
+      should.not.exist(err);
+      result.should.equal(true);
+      callback(headers, body_length, body);
+    });
+  };
 
+  describe('request headers', () => {
     it('should send a User-Agent naming the library and its version', next => {
-      sendAndCaptureHeaders(headers => {
+      sendAndCaptureRequest(headers => {
         should(headers).have.property(
           'user-agent',
           `Annoto-LTI/${lti.version}`
@@ -149,7 +153,7 @@ describe('LTI.Extensions.Outcomes', () => {
     });
 
     it('should sign only the OAuth parameters, not the User-Agent', next => {
-      sendAndCaptureHeaders(headers => {
+      sendAndCaptureRequest(headers => {
         const signed = headers.authorization
           .split(',')
           .map(param => param.split('=')[0]);
@@ -168,16 +172,65 @@ describe('LTI.Extensions.Outcomes', () => {
     });
 
     it('should keep sending the XML Content-Type', next => {
-      sendAndCaptureHeaders(headers => {
+      sendAndCaptureRequest(headers => {
         should(headers).have.property('content-type', 'application/xml');
         next();
       });
     });
 
     it('should keep sending the body length as Content-Length', next => {
-      sendAndCaptureHeaders((headers, body_length) => {
+      sendAndCaptureRequest((headers, body_length) => {
         body_length.should.be.above(0);
         should(headers).have.property('content-length', String(body_length));
+        next();
+      });
+    });
+  });
+
+  describe('generated identifiers', () => {
+    const UUID_V1 = /^[0-9a-f]{8}-[0-9a-f]{4}-1[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+    const captureIdentifiers = callback => {
+      sendAndCaptureRequest((headers, body_length, body) => {
+        const message_id = /<imsx_messageIdentifier>([^<]*)</.exec(body);
+        const nonce = /oauth_nonce="([^"]*)"/.exec(headers.authorization);
+        should.exist(message_id);
+        should.exist(nonce);
+        callback({ message_id: message_id[1], nonce: nonce[1] });
+      });
+    };
+
+    const captureTwice = callback => {
+      captureIdentifiers(first => {
+        captureIdentifiers(second => callback(first, second));
+      });
+    };
+
+    it('should identify the message with a version 1 UUID', next => {
+      captureIdentifiers(ids => {
+        ids.message_id.should.match(UUID_V1);
+        next();
+      });
+    });
+
+    it('should identify each message differently', next => {
+      captureTwice((first, second) => {
+        first.message_id.should.not.equal(second.message_id);
+        next();
+      });
+    });
+
+    it('should send a version 4 UUID as the oauth_nonce', next => {
+      captureIdentifiers(ids => {
+        ids.nonce.should.match(UUID_V4);
+        next();
+      });
+    });
+
+    it('should send a different oauth_nonce on each request', next => {
+      captureTwice((first, second) => {
+        first.nonce.should.not.equal(second.nonce);
         next();
       });
     });
