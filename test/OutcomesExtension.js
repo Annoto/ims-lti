@@ -36,30 +36,30 @@ describe('LTI.Extensions.Outcomes', () => {
   describe('replace', () => {
     it('should be able to send a valid request', next => {
       this.provider.outcome_service.send_replace_result(0.5, (err, result) => {
-          should.not.exist(err);
-          result.should.equal(true);
-          next();
+        should.not.exist(err);
+        result.should.equal(true);
+        next();
       });
     });
 
     it('should handle a result higher than 1', () => {
       this.provider.outcome_service.send_replace_result(5, (err, result) => {
-          should.exist(err);
-          result.should.equal(false);
+        should.exist(err);
+        result.should.equal(false);
       });
     });
 
     it('should handle a result lower than 0', () => {
       this.provider.outcome_service.send_replace_result(-5, (err, result) => {
-          should.exist(err);
-          result.should.equal(false);
+        should.exist(err);
+        result.should.equal(false);
       });
     });
 
     it('should handle a result that is undefined', () => {
       this.provider.outcome_service.send_replace_result(null, (err, result) => {
-          should.exist(err);
-          result.should.equal(false);
+        should.exist(err);
+        result.should.equal(false);
       });
     });
 
@@ -118,6 +118,66 @@ describe('LTI.Extensions.Outcomes', () => {
         should.exist(err);
         err.message.should.equal('The signature provided is not valid');
         result.should.equal(false);
+        next();
+      });
+    });
+  });
+
+  describe('request headers', () => {
+    const sendAndCaptureHeaders = callback => {
+      let headers;
+      let body_length = 0;
+      this.server.once('request', req => {
+        headers = req.headers;
+        req.on('data', chunk => (body_length += chunk.length));
+      });
+      this.provider.outcome_service.send_replace_result(0.5, (err, result) => {
+        should.not.exist(err);
+        result.should.equal(true);
+        callback(headers, body_length);
+      });
+    };
+
+    it('should send a User-Agent naming the library and its version', next => {
+      sendAndCaptureHeaders(headers => {
+        should(headers).have.property(
+          'user-agent',
+          `Annoto-LTI/${lti.version}`
+        );
+        next();
+      });
+    });
+
+    it('should sign only the OAuth parameters, not the User-Agent', next => {
+      sendAndCaptureHeaders(headers => {
+        const signed = headers.authorization
+          .split(',')
+          .map(param => param.split('=')[0]);
+        signed.should.eql([
+          'OAuth realm',
+          'oauth_version',
+          'oauth_nonce',
+          'oauth_timestamp',
+          'oauth_consumer_key',
+          'oauth_body_hash',
+          'oauth_signature_method',
+          'oauth_signature',
+        ]);
+        next();
+      });
+    });
+
+    it('should keep sending the XML Content-Type', next => {
+      sendAndCaptureHeaders(headers => {
+        should(headers).have.property('content-type', 'application/xml');
+        next();
+      });
+    });
+
+    it('should keep sending the body length as Content-Length', next => {
+      sendAndCaptureHeaders((headers, body_length) => {
+        body_length.should.be.above(0);
+        should(headers).have.property('content-length', String(body_length));
         next();
       });
     });
