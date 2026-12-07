@@ -494,6 +494,50 @@ describe('LTI.Provider', function() {
       });
     });
 
+    it('should not use up the nonce of a launch whose signature is wrong', done => {
+      const req = signed_launch(this.provider);
+      const signature = req.body.oauth_signature;
+      req.body.oauth_signature = same_length_forgery(signature);
+
+      this.provider.valid_request(req, (err, valid) => {
+        should(err).be.instanceof(lti.Errors.SignatureError);
+        valid.should.equal(false);
+
+        req.body.oauth_signature = signature;
+        this.provider.valid_request(req, function(err, valid) {
+          should.not.exist(err);
+          valid.should.equal(true);
+          done();
+        });
+      });
+    });
+
+    it('should return false if oauth_signature is a number', done => {
+      const req = signed_launch(this.provider);
+      req.body.oauth_signature = 12345;
+
+      this.provider.valid_request(req, function(err, valid) {
+        should(err).be.instanceof(lti.Errors.SignatureError);
+        valid.should.equal(false);
+        done();
+      });
+    });
+
+    // An array of the signature's byte values makes the same buffer as the
+    // signature, so only the type check tells it apart from the string.
+    it('should return false if oauth_signature is an array', done => {
+      const req = signed_launch(this.provider);
+      req.body.oauth_signature = Array.from(
+        Buffer.from(req.body.oauth_signature)
+      );
+
+      this.provider.valid_request(req, function(err, valid) {
+        should(err).be.instanceof(lti.Errors.SignatureError);
+        valid.should.equal(false);
+        done();
+      });
+    });
+
     it('should return false if oauth_signature is missing', done => {
       const req = signed_launch(this.provider);
       delete req.body.oauth_signature;
