@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const should = require('should');
 
 const lti = require('../');
@@ -422,6 +423,154 @@ describe('LTI.Provider', function() {
           valid.should.equal(false);
           done();
         });
+      });
+    });
+  });
+
+  describe('signature comparison', () => {
+    const real_timing_safe_equal = crypto.timingSafeEqual;
+
+    const signed_launch = provider => {
+      const req = {
+        url: '/test',
+        method: 'POST',
+        connection: {
+          encrypted: undefined,
+        },
+        headers: {
+          host: 'localhost',
+        },
+        body: {
+          lti_message_type: 'basic-lti-launch-request',
+          lti_version: 'LTI-1p0',
+          resource_link_id: 'http://link-to-resource.com/resource',
+          oauth_customer_key: 'key',
+          oauth_signature_method: 'HMAC-SHA1',
+          oauth_timestamp: Math.round(Date.now() / 1000),
+          oauth_nonce: Date.now() + Math.random() * 100,
+        },
+      };
+      req.body.oauth_signature = provider.signer.build_signature(
+        req,
+        req.body,
+        'secret'
+      );
+      return req;
+    };
+
+    // Swaps the last character for a different one, so the length stays the same
+    const same_length_forgery = signature => {
+      const last = signature.slice(-1);
+      return signature.slice(0, -1) + (last === 'A' ? 'B' : 'A');
+    };
+
+    beforeEach(() => {
+      this.provider = new this.lti.Provider('key', 'secret');
+    });
+
+    afterEach(() => {
+      crypto.timingSafeEqual = real_timing_safe_equal;
+    });
+
+    it('should return false if crypto.timingSafeEqual reports a mismatch', done => {
+      const req = signed_launch(this.provider);
+      crypto.timingSafeEqual = () => false;
+
+      this.provider.valid_request(req, function(err, valid) {
+        should(err).be.instanceof(lti.Errors.SignatureError);
+        valid.should.equal(false);
+        done();
+      });
+    });
+
+    it('should return false if the signature has the right length but is wrong', done => {
+      const req = signed_launch(this.provider);
+      req.body.oauth_signature = same_length_forgery(req.body.oauth_signature);
+
+      this.provider.valid_request(req, function(err, valid) {
+        should(err).be.instanceof(lti.Errors.SignatureError);
+        valid.should.equal(false);
+        done();
+      });
+    });
+
+    it('should not use up the nonce of a launch whose signature is wrong', done => {
+      const req = signed_launch(this.provider);
+      const signature = req.body.oauth_signature;
+      req.body.oauth_signature = same_length_forgery(signature);
+
+      this.provider.valid_request(req, (err, valid) => {
+        should(err).be.instanceof(lti.Errors.SignatureError);
+        valid.should.equal(false);
+
+        req.body.oauth_signature = signature;
+        this.provider.valid_request(req, function(err, valid) {
+          should.not.exist(err);
+          valid.should.equal(true);
+          done();
+        });
+      });
+    });
+
+    it('should return false if oauth_signature is a number', done => {
+      const req = signed_launch(this.provider);
+      req.body.oauth_signature = 12345;
+
+      this.provider.valid_request(req, function(err, valid) {
+        should(err).be.instanceof(lti.Errors.SignatureError);
+        valid.should.equal(false);
+        done();
+      });
+    });
+
+    // An array of the signature's byte values makes the same buffer as the
+    // signature, so only the type check tells it apart from the string.
+    it('should return false if oauth_signature is an array', done => {
+      const req = signed_launch(this.provider);
+      req.body.oauth_signature = Array.from(
+        Buffer.from(req.body.oauth_signature)
+      );
+
+      this.provider.valid_request(req, function(err, valid) {
+        should(err).be.instanceof(lti.Errors.SignatureError);
+        valid.should.equal(false);
+        done();
+      });
+    });
+
+    it('should return false if oauth_signature is missing', done => {
+      const req = signed_launch(this.provider);
+      delete req.body.oauth_signature;
+
+      this.provider.valid_request(req, function(err, valid) {
+        should(err).be.instanceof(lti.Errors.SignatureError);
+        valid.should.equal(false);
+        done();
+      });
+    });
+
+    it('should return false if neither the signer nor the launch has a signature', done => {
+      const signer = { build_signature: () => undefined };
+      const provider = new this.lti.Provider('key', 'secret', null, signer);
+      const req = signed_launch(this.provider);
+      delete req.body.oauth_signature;
+
+      provider.valid_request(req, function(err, valid) {
+        should(err).be.instanceof(lti.Errors.SignatureError);
+        valid.should.equal(false);
+        done();
+      });
+    });
+
+    it('should return false if the signer returns no signature', done => {
+      const signer = { build_signature: () => undefined };
+      const provider = new this.lti.Provider('key', 'secret', null, signer);
+      const req = signed_launch(this.provider);
+
+      provider.valid_request(req, function(err, valid) {
+        should(err).be.instanceof(lti.Errors.SignatureError);
+        valid.should.equal(false);
+        done();
       });
     });
   });
