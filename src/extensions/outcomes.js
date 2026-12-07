@@ -20,6 +20,10 @@ const xml_builder = require('xmlbuilder');
 const errors = require('../errors');
 const HMAC_SHA1 = require('../hmac-sha1');
 const utils = require('../utils');
+const { version } = require('../../package.json');
+
+// Some consumers (Canvas) reject requests with no User-Agent, and Node's http(s) send none by default.
+const USER_AGENT = `Annoto-LTI/${version}`;
 
 const navigateXml = function(xmlObject, path) {
   for (let part of path.split('.')) {
@@ -292,6 +296,7 @@ class OutcomeService {
         })().join(','),
       'Content-Type': 'application/xml',
       'Content-Length': body.length,
+      'User-Agent': USER_AGENT,
     };
   }
 
