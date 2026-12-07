@@ -6,10 +6,26 @@
  * DS207: Consider shorter variations of null checks
  * Full docs: https://github.com/decaffeinate/decaffeinate/blob/master/docs/suggestions.md
  */
+const crypto = require('crypto');
 const HMAC_SHA1 = require('./hmac-sha1');
 const MemoryNonceStore = require('./memory-nonce-store');
 const errors = require('./errors');
 const extensions = require('./extensions');
+
+// Constant-time, so how long the check takes reveals nothing about how much of a
+// forged signature is right. timingSafeEqual throws on unequal lengths, and an
+// HMAC-SHA1 signature's length is public, so a length mismatch is rejected first.
+const signatures_match = function({ generated, submitted }) {
+  if (typeof generated !== 'string' || typeof submitted !== 'string') {
+    return false;
+  }
+  const generated_bytes = Buffer.from(generated);
+  const submitted_bytes = Buffer.from(submitted);
+  if (generated_bytes.length !== submitted_bytes.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(generated_bytes, submitted_bytes);
+};
 
 class Provider {
   constructor(consumer_key, consumer_secret, nonceStore, signature_method) {
@@ -91,8 +107,8 @@ class Provider {
       body.lis_result_sourcedid == null;
     return (
       (correct_version &&
-        (body.lti_message_type === 'basic-lti-launch-request' &&
-          has_resource_link_id)) ||
+        body.lti_message_type === 'basic-lti-launch-request' &&
+        has_resource_link_id) ||
       (body.lti_message_type === 'ContentItemSelectionRequest' &&
         omits_content_item_params)
     );
@@ -107,7 +123,10 @@ class Provider {
       body,
       this.consumer_secret
     );
-    const valid_signature = generated === body.oauth_signature;
+    const valid_signature = signatures_match({
+      generated,
+      submitted: body.oauth_signature,
+    });
     if (!valid_signature) {
       return callback(new errors.SignatureError('Invalid Signature'), false);
     }
